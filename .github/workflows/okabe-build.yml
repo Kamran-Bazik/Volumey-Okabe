@@ -1,0 +1,132 @@
+name: okabe-build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: https://github.com/G-Stas/Volumey.git
+  SHA: c8cbcc15539c224ffc351c01ca0b643b04840a19
+  VERSION: 2.3.1.0
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - name: Get this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Get upstream at the audited commit and patch it
+        shell: bash
+        run: |
+          git init -q src
+          git -C src config core.autocrlf false
+          git -C src fetch -q --depth 1 "$UPSTREAM" "$SHA"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$SHA"
+          git -C src apply --check ../okabe/okabe.patch
+          git -C src apply ../okabe/okabe.patch
+          git -C src diff --stat
+          if grep -rnE 'AutoUpdaterDotNET|log4net\.loggly|loggly\.com|raw\.githubusercontent|HttpClient|LogglyInputKey' src/Volumey --include='*.cs' --include='*.csproj'; then
+            echo "::error::update, telemetry or download code is still there"; exit 1
+          fi
+
+      - name: Restore packages against the lock file
+        shell: pwsh
+        run: |
+          Set-Location src
+          dotnet --version
+          $locked = Test-Path ../okabe/packages.lock.json
+          if ($locked) { Copy-Item ../okabe/packages.lock.json Volumey/packages.lock.json }
+          $extra = if ($locked) { '--locked-mode' } else { '--force-evaluate' }
+          dotnet restore Volumey/Volumey.csproj -r win-x64 -p:Configuration=Release -p:Platform=x64 -p:SelfContained=true -p:RestorePackagesWithLockFile=true $extra
+          if ($LASTEXITCODE) { throw 'restore failed' }
+          if (-not $locked) { Write-Host '::warning::no lock file in the recipe yet, packages were taken on trust' }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          Set-Location src
+          dotnet publish Volumey/Volumey.csproj -c Release -r win-x64 -p:Platform=x64 -p:SelfContained=true -p:RestorePackagesWithLockFile=true --no-restore -o ../out/Volumey --nologo
+          if ($LASTEXITCODE) { throw 'publish failed' }
+
+      - name: Check the output
+        shell: bash
+        run: |
+          cd out/Volumey
+          ls | wc -l
+          if ls | grep -iE 'autoupdater|loggly|webview2'; then echo "::error::removed library shipped"; exit 1; fi
+          python - <<'PY'
+          import glob, sys
+          bad = []
+          for f in glob.glob('*.dll') + glob.glob('*.exe'):
+              d = open(f, 'rb').read()
+              for s in ('loggly.com', 'LatestUpdateInfo', 'raw.githubusercontent', 'LogglyInputKey'):
+                  if s.encode() in d or s.encode('utf-16le') in d:
+                      bad.append((f, s))
+          d = open('Volumey.dll', 'rb').read()
+          assert 'Update check is off in this Okabe build'.encode('utf-16le') in d, 'patch text missing'
+          if bad: sys.exit('found: %s' % bad)
+          print('no update, telemetry or feed address in any file')
+          PY
+
+      - name: Smoke test
+        shell: pwsh
+        run: ./okabe/smoke.ps1 -Exe out/Volumey/Volumey.exe -Expect data/settings.json -Name Volumey -Shot "$PWD/screenshot.png"
+
+      - name: Pack
+        shell: pwsh
+        run: |
+          Copy-Item src/LICENSE out/Volumey/LICENSE.txt
+          Copy-Item README.md out/Volumey/OKABE-README.md
+          New-Item -ItemType Directory dist | Out-Null
+          $zip = "Volumey_${env:VERSION}-okabe_windows_x64_portable.zip"
+          Compress-Archive out/Volumey "dist/$zip"
+          "$((Get-FileHash "dist/$zip").Hash.ToLower())  $zip" | Set-Content dist/SHA256SUMS.txt
+          "$((Get-FileHash out/Volumey/Volumey.exe).Hash.ToLower())  Volumey/Volumey.exe" | Set-Content exe-hashes.txt
+          "$((Get-FileHash out/Volumey/Volumey.dll).Hash.ToLower())  Volumey/Volumey.dll" | Add-Content exe-hashes.txt
+          Copy-Item src/Volumey/packages.lock.json .
+          Get-Content dist/SHA256SUMS.txt, exe-hashes.txt
+
+      - name: Upload the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: volumey-okabe-windows-x64
+          path: dist/
+          if-no-files-found: error
+
+      - name: Upload the records
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: volumey-okabe-records
+          path: |
+            screenshot.png
+            exe-hashes.txt
+            packages.lock.json
+
+  unit-tests:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Get this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run upstream's unit tests on the patched source
+        shell: bash
+        run: |
+          git init -q src
+          git -C src config core.autocrlf false
+          git -C src fetch -q --depth 1 "$UPSTREAM" "$SHA"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$SHA"
+          git -C src apply ../okabe/okabe.patch
+          # tests the Loggly sender, which the patch removes
+          rm src/Volumey.Tests/RemoteLoggingTests.cs
+          cd src
+          dotnet test --project Volumey.Tests/Volumey.Tests.csproj -c Release -p:Platform=x64

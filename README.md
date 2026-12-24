@@ -19,3 +19,5 @@ upstream at that commit plus `okabe/okabe.patch`. Not affiliated with or endorse
 Unzip to a folder you can write to and run `Volumey.exe` (Windows 10 2004 or newer, 64-bit; .NET is included).
 To update, unzip the new version over the old one and keep the `data` folder. The build is not code-signed, so
 SmartScreen warns. Turning on "start with Windows" writes the usual entry in your user's registry Run key.
+
+The packages are restored against `okabe/packages.lock.json` (exact versions and content hashes).

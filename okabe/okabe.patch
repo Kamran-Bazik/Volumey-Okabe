@@ -1,0 +1,305 @@
+diff --git a/Volumey/DataProvider/SettingsProvider.cs b/Volumey/DataProvider/SettingsProvider.cs
+index 95649d4..4562291 100644
+--- a/Volumey/DataProvider/SettingsProvider.cs
++++ b/Volumey/DataProvider/SettingsProvider.cs
+@@ -20,7 +20,7 @@ namespace Volumey.DataProvider;
+ /// </summary>
+ public static class SettingsProvider
+ {
+-	private const string ConfigFolderName = "Volumey";
++	private const string ConfigFolderName = "data";
+ 	private const string SettingsFileName = "settings.json";
+ 	/// <summary>BinaryFormatter settings file of Volumey 1.x, imported once when settings.json is created</summary>
+ 	private const string LegacySettingsFileName = "appconfig";
+@@ -30,7 +30,7 @@ public static class SettingsProvider
+ 	//https://github.com/microsoft/ProjectReunion/issues/101
+ 	internal static readonly string SettingsDir = Environment.GetEnvironmentVariable(EnvironmentArgs.SettingsDirVariable) is string dir && dir.Length > 0
+ 		? dir
+-		: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ConfigFolderName);
++		: Path.Combine(AppContext.BaseDirectory, ConfigFolderName); //OKABE: portable, beside the exe
+ 
+ 	private static ILog? logger;
+ 	private static ILog Logger => logger ??= LogManager.GetLogger(typeof(SettingsProvider));
+diff --git a/Volumey/DataProvider/SupportLinks.cs b/Volumey/DataProvider/SupportLinks.cs
+index 6db26d7..e19e4b6 100644
+--- a/Volumey/DataProvider/SupportLinks.cs
++++ b/Volumey/DataProvider/SupportLinks.cs
+@@ -4,7 +4,6 @@ using System.Collections.Generic;
+ using System.Collections.ObjectModel;
+ using System.IO;
+ using System.Linq;
+-using System.Net.Http;
+ using System.Threading.Tasks;
+ using log4net;
+ using Newtonsoft.Json.Linq;
+@@ -23,27 +22,18 @@ public sealed record SupportLink(string Name, string Url);
+ /// </summary>
+ public sealed class SupportLinks
+ {
+-	internal const string FeedUrl = "https://raw.githubusercontent.com/G-Stas/Volumey/main/links.json";
+ 	internal const string CacheFileName = "links.json";
+ 	private const int MaxLinks = 5;
+ 	private const int MaxNameLength = 40;
+ 
+ 	private static readonly ILog Logger = LogManager.GetLogger(typeof(SupportLinks));
+-	private static readonly Lazy<HttpClient> Http = new(() => new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
+ 
+ 	private readonly string cachePath;
+ 	private readonly Func<Task<string>> download;
+ 
+ 	public ObservableCollection<SupportLink> Links { get; }
+ 
+-	internal SupportLinks() : this(Path.Combine(SettingsProvider.SettingsDir, CacheFileName), () => Http.Value.GetStringAsync(DownloadUrl)) { }
+-
+-#if(DEBUG)
+-	//another address for links.json in a dev run, e.g. an unreachable one to see the saved copy
+-	private static string DownloadUrl => Environment.GetEnvironmentVariable("VOLUMEY_LINKS_URL") is { Length: > 0 } url ? url : FeedUrl;
+-#else
+-	private static string DownloadUrl => FeedUrl;
+-#endif
++	internal SupportLinks() : this(Path.Combine(SettingsProvider.SettingsDir, CacheFileName), () => Task.FromResult(string.Empty)) { } //OKABE: never downloads
+ 
+ 	internal SupportLinks(string cachePath, Func<Task<string>> download)
+ 	{
+diff --git a/Volumey/Helper/RemoteLogging.cs b/Volumey/Helper/RemoteLogging.cs
+index 436bbb1..b715854 100644
+--- a/Volumey/Helper/RemoteLogging.cs
++++ b/Volumey/Helper/RemoteLogging.cs
+@@ -1,12 +1,10 @@
+ ﻿#nullable enable
+ using System.IO;
+ using System.Linq;
+-using System.Reflection;
+ using log4net.Appender;
+ using log4net.Core;
+ using log4net.Filter;
+ using log4net.Layout;
+-using log4net.loggly;
+ 
+ namespace Volumey.Helper;
+ 
+@@ -16,31 +14,11 @@ namespace Volumey.Helper;
+ /// </summary>
+ internal static class RemoteLogging
+ {
+-	internal const string LogglyUrl = "https://logs-01.loggly.com/";
++	//OKABE: the Loggly address, input key and appender are removed: nothing creates a remote appender in this build
+ 
+ 	/// <summary>How many info messages before a crash are sent with it</summary>
+ 	internal const int CrashContextSize = 30;
+ 
+-	/// <summary>
+-	/// The input key this build was made with, null for a build without remote logging
+-	/// </summary>
+-	internal static string? BuildInputKey
+-		=> typeof(RemoteLogging).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+-								  .FirstOrDefault(a => a.Key == "LogglyInputKey")?.Value is { Length: > 0 } key ? key : null;
+-
+-	internal static LogglyAppender CreateAppender(string inputKey, string rootUrl = LogglyUrl)
+-	{
+-		var appender = new LogglyAppender
+-		{
+-			RootUrl = rootUrl,
+-			CustomerToken = inputKey,
+-			Tag = "log4net",
+-			Layout = new LogglyLayout()
+-		};
+-		appender.ActivateOptions();
+-		return appender;
+-	}
+-
+ 	/// <summary>
+ 	/// The appenders for the root logger, all ending in <paramref name="target"/>: warnings and errors are sent as they happen;
+ 	/// info messages only as the context of a crash (the last <see cref="CrashContextSize"/> before a fatal error), since devices and
+diff --git a/Volumey/Helper/UpdateHelper.cs b/Volumey/Helper/UpdateHelper.cs
+index f4a7c07..bfa1dc1 100644
+--- a/Volumey/Helper/UpdateHelper.cs
++++ b/Volumey/Helper/UpdateHelper.cs
+@@ -2,9 +2,6 @@
+ using System;
+ using System.Reflection;
+ using System.Threading.Tasks;
+-#if(!STORE)
+-using AutoUpdaterDotNET;
+-#endif
+ using Windows.ApplicationModel;
+ using Windows.Services.Store;
+ 
+@@ -43,21 +40,5 @@ internal static class UpdateHelper
+ 		return updates.Count > 0;
+ 	}
+ 
+-#if(!STORE)
+-	private const string UpdateFeed = "https://raw.githubusercontent.com/G-Stas/Volumey/main/LatestUpdateInfo.xml";
+-
+-	/// <summary>
+-	/// Non-Store build: AutoUpdater.NET reads the feed on GitHub and offers an update in its own window
+-	/// </summary>
+-	/// <param name="userAsked">From the About page: also says when there's no update or the check failed</param>
+-	internal static void StartAutoUpdater(bool userAsked)
+-	{
+-		AutoUpdater.ShowSkipButton = false;
+-		AutoUpdater.ReportErrors = userAsked;
+-		AutoUpdater.LetUserSelectRemindLater = false;
+-		AutoUpdater.RemindLaterTimeSpan = RemindLaterFormat.Days;
+-		AutoUpdater.RemindLaterAt = 1;
+-		AutoUpdater.Start(UpdateFeed);
+-	}
+-#endif
++	//OKABE: StartAutoUpdater (AutoUpdater.NET, feed on GitHub) is removed
+ }
+diff --git a/Volumey/Startup.cs b/Volumey/Startup.cs
+index c96a8b2..3044b46 100644
+--- a/Volumey/Startup.cs
++++ b/Volumey/Startup.cs
+@@ -156,29 +156,7 @@ static class Startup
+ 	private static void InitializeLoggerConfig()
+ 	{
+ #if(!DEBUG)
+-		try
+-		{
+-			//a build without the Loggly key (e.g. CI) doesn't log
+-			if(RemoteLogging.BuildInputKey is not string inputKey)
+-				return;
+-			var assembly = Assembly.GetExecutingAssembly();
+-			var repo = LogManager.GetRepository(assembly);
+-			BasicConfigurator.Configure(repo, RemoteLogging.CreatePipeline(RemoteLogging.CreateAppender(inputKey)));
+-			//info and above: warnings go out, info only as the context of a crash (devices, sleep and wake); debug stays local
+-			((Hierarchy)repo).Root.Level = Level.Info;
+-			try
+-			{
+-#if(STORE)
+-				PackageVersion ver = Package.Current?.Id?.Version ?? new PackageVersion();
+-				GlobalContext.Properties["AppVer"] =
+-					$"[ver.: {ver.Major.ToString()}.{ver.Minor.ToString()}.{ver.Build.ToString()}.{ver.Revision.ToString()}]";
+-#else
+-				GlobalContext.Properties["AppVer"] = $"[ver.: {assembly.GetName().Version}]";
+-#endif
+-			}
+-			catch { }
+-		}
+-		catch { }
++		//OKABE: no remote logging
+ #else
+ 		if(!string.IsNullOrEmpty(PathToDebugLogConfig))
+ 		{
+diff --git a/Volumey/View/MainView.Updater.cs b/Volumey/View/MainView.Updater.cs
+index 0de7681..38764ad 100644
+--- a/Volumey/View/MainView.Updater.cs
++++ b/Volumey/View/MainView.Updater.cs
+@@ -21,9 +21,8 @@ public sealed partial class MainView
+ 		}
+ #if(STORE)
+ 		CheckForStoreUpdate().Forget(Logger, "Failed to check for update");
+-#else
+-		CheckForUpdate();
+ #endif
++		//OKABE: no update check at start
+ #if(DEBUG)
+ 		//the Store build's update dialog, to look at it in a dev run (its OK button opens the Store page)
+ 		if(Environment.GetEnvironmentVariable("VOLUMEY_SHOW_UPDATE_DIALOG") == "1")
+@@ -31,26 +30,6 @@ public sealed partial class MainView
+ #endif
+ 	}
+ 
+-#if(!STORE)
+-	private void CheckForUpdate()
+-	{
+-		//AutoUpdater.NET shows its update form as a modal dialog, which throws outside an interactive session
+-		if(!Environment.UserInteractive)
+-		{
+-			Logger.Info("Not checking for update: the app isn't running in an interactive session");
+-			return;
+-		}
+-		try
+-		{
+-			UpdateHelper.StartAutoUpdater(userAsked: false);
+-		}
+-		catch(Exception e)
+-		{
+-			Logger.Error("Failed to check for update", e);
+-		}
+-	}
+-#endif
+-
+ 	//runs on the UI thread: the awaits resume there, which the dialog needs
+ 	private async Task CheckForStoreUpdate()
+ 	{
+diff --git a/Volumey/ViewModel/Settings/AboutViewModel.cs b/Volumey/ViewModel/Settings/AboutViewModel.cs
+index d56853b..dd9b607 100644
+--- a/Volumey/ViewModel/Settings/AboutViewModel.cs
++++ b/Volumey/ViewModel/Settings/AboutViewModel.cs
+@@ -40,7 +40,7 @@ public sealed partial class AboutViewModel : ObservableObject
+ 	/// <summary>
+ 	/// The build's name in the current language ("GitHub release", "Microsoft Store")
+ 	/// </summary>
+-	public string BuildName => TranslationSource.Instance[BuildKey] ?? string.Empty;
++	public string BuildName => "Okabe build (unofficial)";
+ 
+ 	/// <summary>
+ 	/// The support links; none in the Store build, which offers its own donation add-ons
+@@ -62,9 +62,7 @@ public sealed partial class AboutViewModel : ObservableObject
+ 	internal AboutViewModel(SupportLinks supportLinks)
+ 	{
+ 		this.supportLinks = supportLinks;
+-#if(!STORE)
+-		supportLinks.RefreshAsync().Forget(Logger, "Failed to read the support links");
+-#endif
++		//OKABE: the support links are not read from GitHub
+ 		TranslationSource.Instance.PropertyChanged += (_, _) =>
+ 		{
+ 			SetUpdateStatus(updateStatusKey);
+@@ -93,15 +91,8 @@ public sealed partial class AboutViewModel : ObservableObject
+ 			SetUpdateStatus("About_UpdateFailed");
+ 		}
+ #else
+-		try
+-		{
+-			UpdateHelper.StartAutoUpdater(userAsked: true);
+-		}
+-		catch(Exception e)
+-		{
+-			Logger.Error("Failed to check for an update", e);
+-			SetUpdateStatus("About_UpdateFailed");
+-		}
++		//OKABE: no request is made
++		UpdateStatus = "Update check is off in this Okabe build";
+ 		await Task.CompletedTask;
+ #endif
+ 	}
+diff --git a/Volumey/Volumey.csproj b/Volumey/Volumey.csproj
+index 24518ff..09ac2c4 100644
+--- a/Volumey/Volumey.csproj
++++ b/Volumey/Volumey.csproj
+@@ -172,9 +172,7 @@
+   </PropertyGroup>
+ 
+   <ItemGroup>
+-    <PackageReference Include="Autoupdater.NET.Official" Version="1.9.3" />
+-    <PackageReference Include="log4net-loggly" Version="9.0.0" />
+-    <!-- Override vulnerable transitive versions pulled in by log4net-loggly (log4net 2.0.8, Newtonsoft.Json 10.0.3) -->
++    <!-- OKABE: AutoUpdater.NET and log4net-loggly removed (no update check, no remote logging) -->
+     <PackageReference Include="log4net" Version="3.5.0" />
+     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+     <PackageReference Include="Microsoft.Xaml.Behaviors.Wpf" Version="1.1.39" />
+@@ -282,19 +280,7 @@
+     </Compile>
+   </ItemGroup>
+ 
+-  <!-- The Loggly input key of Release/Store builds (Helper/RemoteLogging): from the environment variable VOLUMEY_LOGGLY_INPUT_KEY
+-       or the git-ignored loggly.key at the repository root. Without one the build doesn't send logs. -->
+-  <PropertyGroup Condition="'$(Configuration)' != 'Debug'">
+-    <LogglyInputKey Condition="'$(LogglyInputKey)' == ''">$(VOLUMEY_LOGGLY_INPUT_KEY)</LogglyInputKey>
+-    <LogglyKeyFile>$(MSBuildThisFileDirectory)..\loggly.key</LogglyKeyFile>
+-    <LogglyInputKey Condition="'$(LogglyInputKey)' == '' And Exists('$(LogglyKeyFile)')">$([System.IO.File]::ReadAllText('$(LogglyKeyFile)').Trim())</LogglyInputKey>
+-  </PropertyGroup>
+-  <ItemGroup Condition="'$(LogglyInputKey)' != ''">
+-    <AssemblyMetadata Include="LogglyInputKey" Value="$(LogglyInputKey)" />
+-  </ItemGroup>
+-  <Target Name="ReportNoLogglyKey" BeforeTargets="CoreCompile" Condition="'$(Configuration)' != 'Debug' And '$(LogglyInputKey)' == ''">
+-    <Message Importance="high" Text="No Loggly input key (VOLUMEY_LOGGLY_INPUT_KEY or loggly.key): this build doesn't send logs" />
+-  </Target>
++  <!-- OKABE: the Loggly key handling is removed: this build has no remote logging -->
+ 
+   <ItemGroup>
+   </ItemGroup>

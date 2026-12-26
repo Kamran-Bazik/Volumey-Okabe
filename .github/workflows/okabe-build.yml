@@ -36,6 +36,10 @@ jobs:
             echo "::error::update, telemetry or download code is still there"; exit 1
           fi
 
+      - name: Recolour the icons
+        shell: bash
+        run: python -I okabe/look.py src look-originals
+
       - name: Restore packages against the lock file
         shell: pwsh
         run: |
@@ -54,6 +58,8 @@ jobs:
           Set-Location src
           dotnet publish Volumey/Volumey.csproj -c Release -r win-x64 -p:Platform=x64 -p:SelfContained=true -p:RestorePackagesWithLockFile=true --no-restore -o ../out/Volumey --nologo
           if ($LASTEXITCODE) { throw 'publish failed' }
+          # only the file name changes: the program is Volumey.dll, which this exe starts
+          Rename-Item ../out/Volumey/Volumey.exe Volumey-Okabe.exe
 
       - name: Check the output
         shell: bash
@@ -75,9 +81,15 @@ jobs:
           print('no update, telemetry or feed address in any file')
           PY
 
+      - name: Check the exe name and its icons
+        shell: bash
+        run: |
+          test ! -e out/Volumey/Volumey.exe
+          python -I okabe/check_exe.py out/Volumey/Volumey-Okabe.exe --icon src/Volumey/Resources/Icons/icon.ico --inside out/Volumey/Volumey.dll src/Volumey/Resources/Icons/icon.ico src/Volumey/Resources/Icons/TrayLight/*.ico src/Volumey/Resources/Icons/TrayDark/*.ico
+
       - name: Smoke test
         shell: pwsh
-        run: ./okabe/smoke.ps1 -Exe out/Volumey/Volumey.exe -Expect data/settings.json -Name Volumey -Shot "$PWD/screenshot.png"
+        run: ./okabe/smoke.ps1 -Exe out/Volumey/Volumey-Okabe.exe -Expect data/settings.json -Name Volumey -Shot "$PWD/screenshot.png"
 
       - name: Pack
         shell: pwsh
@@ -87,8 +99,8 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           $zip = "Volumey_${env:VERSION}-okabe_windows_x64_portable.zip"
           Compress-Archive out/Volumey "dist/$zip"
-          "$((Get-FileHash "dist/$zip").Hash.ToLower())  $zip" | Set-Content dist/SHA256SUMS.txt
-          "$((Get-FileHash out/Volumey/Volumey.exe).Hash.ToLower())  Volumey/Volumey.exe" | Set-Content exe-hashes.txt
+          "$((Get-FileHash "dist/$zip").Hash.ToLower())  $zip`n" | Set-Content dist/SHA256SUMS.txt -NoNewline
+          "$((Get-FileHash out/Volumey/Volumey-Okabe.exe).Hash.ToLower())  Volumey/Volumey-Okabe.exe" | Set-Content exe-hashes.txt
           "$((Get-FileHash out/Volumey/Volumey.dll).Hash.ToLower())  Volumey/Volumey.dll" | Add-Content exe-hashes.txt
           Copy-Item src/Volumey/packages.lock.json .
           Get-Content dist/SHA256SUMS.txt, exe-hashes.txt
